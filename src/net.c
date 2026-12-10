@@ -1,3 +1,4 @@
+/* net.c - Reseau et petits outils (voir net.h). */
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -9,6 +10,8 @@
 #include <termios.h>
 #include <unistd.h>
 #include "net.h"
+
+/* ---------- sockets ---------- */
 
 int net_listen(int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -44,118 +47,135 @@ int net_connect(const char *host, int port) {
     return fd;
 }
 
-int send_all(int fd, const char *data, size_t n) {
-    while (n > 0) {
-        ssize_t w = send(fd, data, n, MSG_NOSIGNAL);
+/* ---------- connexion et canal chiffre ---------- */
+
+void conn_init(Conn *c, int fd) {
+    memset(c, 0, sizeof *c);
+    c->fd = fd;
+}
+
+/* Le client et le serveur utilisent deux flux differents (un par sens) :
+ * un pirate ne peut pas rejouer un message du client comme s'il venait du serveur. */
+void conn_secure(Conn *c, u64 secret, int is_client) {
+    u64 client_to_server = secret ^ 0xC2C2C2C2C2C2C2C2ULL;
+    u64 server_to_client = secret ^ 0x5252525252525252ULL;
+    if (is_client) {
+        stream_init(&c->out, client_to_server);
+        stream_init(&c->in, server_to_client);
+    } else {
+        stream_init(&c->out, server_to_client);
+        stream_init(&c->in, client_to_server);
+    }
+    c->secure = 1;
+}
+
+/* Envoie une ligne. Si le canal est chiffre : chaque octet est melange (XOR)
+ * avec le flux, puis ecrit en hexadecimal. */
+int conn_send(Conn *c, const char *line) {
+    static char text[2 * LINE_MAX_LEN + 16];
+    size_t n = strlen(line);
+    if (n > LINE_MAX_LEN) return -1;
+    if (!c->secure) {
+        memcpy(text, line, n);
+    } else {
+        unsigned char coded[LINE_MAX_LEN];
+        for (size_t i = 0; i < n; i++)
+            coded[i] = (unsigned char)line[i] ^ stream_byte(&c->out);
+        bytes_to_hex(coded, n, text);
+        n *= 2;
+    }
+    text[n++] = '\n';
+    size_t sent = 0;
+    while (sent < n) {
+        ssize_t w = send(c->fd, text + sent, n - sent, MSG_NOSIGNAL);
         if (w <= 0) return -1;
-        data += w;
-        n -= (size_t)w;
+        sent += (size_t)w;
     }
     return 0;
 }
 
-int lr_has_line(const LineReader *r) {
-    return memchr(r->buf, '\n', r->len) != NULL;
+/* Lit ce qui est arrive sur le reseau et le range dans buf. */
+int conn_fill(Conn *c) {
+    if (c->len >= (int)sizeof c->buf) return -1;          /* ligne trop longue */
+    ssize_t got = recv(c->fd, c->buf + c->len, sizeof c->buf - (size_t)c->len, 0);
+    if (got <= 0) return -1;                              /* l'autre a ferme */
+    c->len += (int)got;
+    return 0;
 }
 
-int lr_read(LineReader *r, char *out, size_t cap) {
-    for (;;) {
-        char *nl = memchr(r->buf, '\n', r->len);
-        if (nl) {
-            size_t n = (size_t)(nl - r->buf);
-            if (n >= cap) return -1;               /* ligne trop longue */
-            memcpy(out, r->buf, n);
-            out[n] = '\0';
-            memmove(r->buf, nl + 1, r->len - n - 1);
-            r->len -= n + 1;
-            return 0;
-        }
-        if (r->len >= sizeof r->buf) return -1;
-        ssize_t got = recv(r->fd, r->buf + r->len, sizeof r->buf - r->len, 0);
-        if (got <= 0) return -1;
-        r->len += (size_t)got;
-    }
-}
-
-int plain_send(int fd, const char *line) {
-    char *tmp = malloc(strlen(line) + 2);
-    if (!tmp) return -1;
-    sprintf(tmp, "%s\n", line);
-    int rc = send_all(fd, tmp, strlen(tmp));
-    free(tmp);
-    return rc;
-}
-
-int plain_recv(Chan *c, char *out, size_t cap) {
-    return lr_read(&c->reader, out, cap);
-}
-
-/* Le client et le serveur utilisent deux flux differents : sinon un pirate
- * pourrait rejouer un message du client comme s'il venait du serveur. */
-void chan_start(Chan *c, int fd, u64 secret, int is_client) {
-    u64 c2s = secret ^ 0xC2C2C2C2C2C2C2C2ULL;
-    u64 s2c = secret ^ 0x5252525252525252ULL;
-    c->fd = fd;
-    stream_init(is_client ? &c->out : &c->in, c2s);
-    stream_init(is_client ? &c->in : &c->out, s2c);
-}
-
-int chan_send(Chan *c, const char *plain) {
-    size_t n = strlen(plain);
-    unsigned char *tmp = malloc(n + 1);
-    char *hex = malloc(2 * n + 2);
-    if (!tmp || !hex) { free(tmp); free(hex); return -1; }
-    for (size_t i = 0; i < n; i++)
-        tmp[i] = (unsigned char)plain[i] ^ stream_byte(&c->out);
-    bytes_to_hex(tmp, n, hex);
-    hex[2 * n] = '\n';
-    int rc = send_all(c->fd, hex, 2 * n + 1);
-    free(tmp);
-    free(hex);
-    return rc;
-}
-
-int chan_recv(Chan *c, char *out, size_t cap) {
-    char *hex = malloc(2 * cap + 2);
-    if (!hex) return -1;
-    int rc = -1;
-    if (lr_read(&c->reader, hex, 2 * cap + 1) == 0) {
-        long n = hex_to_bytes(hex, (unsigned char *)out, cap - 1);
-        if (n >= 0) {
-            for (long i = 0; i < n; i++)
+/* Si buf contient une ligne complete, la retire de buf, la dechiffre et la copie dans out. */
+int conn_get(Conn *c, char *out, int cap) {
+    char *end = memchr(c->buf, '\n', (size_t)c->len);
+    if (!end) return 0;
+    int n = (int)(end - c->buf);
+    int ok = 0;
+    *end = '\0';
+    if (!c->secure) {
+        if (n < cap) { memcpy(out, c->buf, (size_t)n + 1); ok = 1; }
+    } else {
+        long m = hex_to_bytes(c->buf, (unsigned char *)out, (size_t)cap - 1);
+        if (m >= 0) {
+            for (long i = 0; i < m; i++)
                 out[i] = (char)((unsigned char)out[i] ^ stream_byte(&c->in));
-            out[n] = '\0';
-            rc = 0;
+            out[m] = '\0';
+            ok = 1;
         }
     }
-    free(hex);
-    return rc;
+    memmove(c->buf, end + 1, (size_t)(c->len - n - 1));    /* on enleve la ligne du tampon */
+    c->len -= n + 1;
+    return ok ? 1 : -1;
+}
+
+/* Attend (en bloquant) qu'une ligne arrive. */
+int conn_wait(Conn *c, char *out, int cap) {
+    for (;;) {
+        int r = conn_get(c, out, cap);
+        if (r == 1) return 0;
+        if (r < 0) return -1;
+        if (conn_fill(c) < 0) return -1;
+    }
+}
+
+/* ---------- petits outils ---------- */
+
+/* Prend le premier mot de *s (le termine par '\0') et avance *s apres lui.
+ * Ce qui reste dans *s est le reste de la phrase. NULL s'il n'y a plus de mot. */
+char *take_word(char **s) {
+    char *start = *s;
+    while (*start == ' ') start++;
+    if (*start == '\0') { *s = start; return NULL; }
+    char *end = start;
+    while (*end != '\0' && *end != ' ') end++;
+    if (*end != '\0') { *end = '\0'; end++; }
+    *s = end;
+    return start;
 }
 
 int name_valid(const char *s) {
-    size_t n = strlen(s);
+    int n = (int)strlen(s);
     if (n == 0 || n > USER_LEN) return 0;
-    for (size_t i = 0; i < n; i++) {
+    for (int i = 0; i < n; i++) {
         char c = s[i];
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_')) return 0;
     }
     return 1;
 }
 
-int filename_clean(const char *in, char *out, size_t cap) {
+/* Garde le nom de fichier sans dossier, remplace les caracteres bizarres par '_'. */
+int filename_clean(const char *in, char *out, int cap) {
     const char *base = in;
     for (const char *p = in; *p; p++)
         if (*p == '/' || *p == '\\') base = p + 1;
-    size_t n = 0;
+    int n = 0;
     for (; *base && n < NAME_LEN && n + 1 < cap; base++) {
         char c = *base;
         int ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                  || c == '.' || c == '-' || c == '_';
         out[n++] = ok ? c : '_';
     }
-    size_t start = 0;
-    while (start < n && out[start] == '.') start++;       /* pas de ".." ni de fichier cache */
-    if (start > 0) memmove(out, out + start, n - start);
+    int start = 0;
+    while (start < n && out[start] == '.') start++;        /* pas de ".." ni de fichier cache */
+    if (start > 0) memmove(out, out + start, (size_t)(n - start));
     n -= start;
     if (n == 0) return -1;
     out[n] = '\0';
@@ -169,10 +189,11 @@ void print_clean(const char *s) {
     }
 }
 
-int read_password(const char *prompt, char *buf, size_t cap) {
-    const char *env = getenv("SSC_PASSWORD");             /* reserve aux tests automatiques */
+/* Lit un mot de passe sans l'afficher. La variable SSC_PASSWORD sert aux tests automatiques. */
+int read_password(const char *prompt, char *buf, int cap) {
+    const char *env = getenv("SSC_PASSWORD");
     if (env) {
-        if (strlen(env) >= cap) return -1;
+        if ((int)strlen(env) >= cap) return -1;
         strcpy(buf, env);
         return 0;
     }
@@ -185,12 +206,12 @@ int read_password(const char *prompt, char *buf, size_t cap) {
         fflush(tty);
         if (tcgetattr(fileno(tty), &old) == 0) {
             quiet = old;
-            quiet.c_lflag &= (tcflag_t)~ECHO;             /* rien ne s'affiche pendant la saisie */
+            quiet.c_lflag &= (tcflag_t)~ECHO;               /* rien ne s'affiche */
             tcsetattr(fileno(tty), TCSAFLUSH, &quiet);
             muted = 1;
         }
     }
-    char *r = fgets(buf, (int)cap, in);
+    char *r = fgets(buf, cap, in);
     if (muted) {
         tcsetattr(fileno(tty), TCSAFLUSH, &old);
         fputc('\n', tty);

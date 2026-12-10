@@ -75,7 +75,7 @@ check "l'admin lit le fichier en attente" "grep -q 'contenu-confidentiel-777' va
 sleep 1
 check "bob recoit le fichier valide" "cmp -s fichier.txt recus/alice_fichier.txt"
 check "le fichier refuse n'arrive pas" "[ ! -e recus/alice_refus.txt ]"
-check "rien ne reste en attente" "[ -z \"\$(ls data/pending)\" ]"
+check "rien ne reste en attente" "[ ! -s data/files.txt ]"
 
 echo "== arret du serveur =="
 kill $SERVER_PID; wait $SERVER_PID 2>/dev/null

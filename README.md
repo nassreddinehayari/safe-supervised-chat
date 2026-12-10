@@ -58,19 +58,23 @@ Commandes de l'administrateur : `/log` (relire les messages), `/files` (fichiers
 | Mot de passe jamais en clair | Le client envoie un hachage salé (nom d'utilisateur, 2000 itérations) dans le canal chiffré ; le serveur ne stocke que ce hachage (`data/users.txt`) |
 | Le serveur connaît les clés publiques | `data/users.txt` ; commande `KEY <user>` renvoyée dans le canal chiffré |
 | Messages lisibles par l'admin, jamais en clair sur le serveur | Chaque message est chiffré RSA avec la clé publique de l'admin avant d'être écrit dans `data/log.txt` ; l'admin le déchiffre avec sa clé privée (`/log`) |
-| Fichiers validés par l'admin | Stockés chiffrés pour l'admin dans `data/pending/` ; l'admin lit (`/view`), puis `/ok` : son client déchiffre, rechiffre avec la clé publique du destinataire, le serveur transmet |
+| Fichiers validés par l'admin | Stockés chiffrés pour l'admin dans `data/files.txt` ; l'admin lit (`/view`), puis `/ok` : son client déchiffre, rechiffre avec la clé publique du destinataire, le serveur transmet |
 | Le destinataire lit avec sa clé privée | Le client de B déchiffre avec `keys/<nom>.key` et enregistre dans `recus/` |
 
 ## Organisation du code
 
 ```
 include/crypto.h  src/crypto.c   DH, RSA, hachage, chiffrement de flux, hexadécimal
-include/net.h     src/net.c      sockets, lecture de lignes, canal chiffré, outils
-src/server.c                     serveur (un thread par client) + commande adduser
+include/net.h     src/net.c      sockets, lecture d'une ligne, canal chiffré, petits outils
+src/server.c                     serveur : une boucle poll() qui surveille tous les clients
 src/client.c                     client interactif (poll sur le clavier et le réseau)
 src/keygen.c                     génération des clés RSA
 tests/run.sh                     scénario complet automatique
 ```
+
+Le serveur est un seul programme sans thread : une boucle surveille le port et tous les
+clients avec `poll()`. Chaque client est dans un état (0 : échange de clés, 1 : mot de passe,
+2 : connecté) et chaque ligne reçue est traitée selon cet état.
 
 Protocole : texte, une ligne par commande. Après l'échange de clés, chaque ligne est
 chiffrée puis envoyée en hexadécimal. Le client envoie `MSG`, `FILE`, `KEY`, `WHO`, `LOG`,
@@ -84,7 +88,7 @@ chiffrée puis envoyée en hexadécimal. Le client envoie `MSG`, `FILE`, `KEY`, 
 - Le destinataire d'un message doit être en ligne ; un fichier ne peut être validé que si le
   destinataire est en ligne (sinon `/ok` échoue et le fichier reste en attente).
 - Pas d'historique pour les utilisateurs ; seul l'admin garde la trace des messages.
-- Le serveur ne protège pas contre le déni de service (20 clients au plus).
+- Le serveur accepte 20 clients au plus et ne ralentit pas les essais de mot de passe (3 essais par connexion).
 - Variable `SSC_PASSWORD` : réservée aux tests automatiques (permet de ne pas taper le mot de passe).
 
 ## Équipe
@@ -92,9 +96,13 @@ chiffrée puis envoyée en hexadécimal. Le client envoie `MSG`, `FILE`, `KEY`, 
 - **Yacine (partie A)** : cryptographie, `crypto.c`, `crypto.h`, `keygen.c`
   (Diffie-Hellman, RSA, signature, hachage du mot de passe, génération des clés).
 - **Nassreddine (partie B)** : serveur, `server.c`
-  (threads, connexion et mot de passe, journal chiffré pour l'admin, fichiers en attente, validation).
+  (boucle poll, connexion et mot de passe, journal chiffré pour l'admin, fichiers en attente, validation).
 - **Yanis (partie C)** : client, réseau et projet, `client.c`, `net.c`, `Makefile`, `tests/run.sh`, git
-  (interface, canal chiffré, vérification de la signature du serveur, tests automatiques).## Transparence
+  (interface, canal chiffré, vérification de la signature du serveur, tests automatiques).
+
+Planification : voir la feuille de route rendue au professeur.
+
+## Transparence
 
 Ce projet a été réalisé avec l'aide d'un assistant IA (Claude, Anthropic). Chaque membre du
 groupe doit savoir expliquer le code qu'il présente.
