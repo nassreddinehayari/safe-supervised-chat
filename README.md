@@ -89,9 +89,12 @@ chiffrée puis envoyée en hexadécimal. Le client envoie `MSG`, `FILE`, `KEY`, 
 
 ## Équipe
 
-À compléter par le groupe : Nassreddine, Yacine, Yanis.
-
-## Transparence
+- **Yacine (partie A)** : cryptographie, `crypto.c`, `crypto.h`, `keygen.c`
+  (Diffie-Hellman, RSA, signature, hachage du mot de passe, génération des clés).
+- **Nassreddine (partie B)** : serveur, `server.c`
+  (threads, connexion et mot de passe, journal chiffré pour l'admin, fichiers en attente, validation).
+- **Yanis (partie C)** : client, réseau et projet, `client.c`, `net.c`, `Makefile`, `tests/run.sh`, git
+  (interface, canal chiffré, vérification de la signature du serveur, tests automatiques).## Transparence
 
 Ce projet a été réalisé avec l'aide d'un assistant IA (Claude, Anthropic). Chaque membre du
 groupe doit savoir expliquer le code qu'il présente.
