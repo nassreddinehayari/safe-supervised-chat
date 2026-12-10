@@ -89,7 +89,7 @@ chiffrée puis envoyée en hexadécimal. Le client envoie `MSG`, `FILE`, `KEY`, 
 
 ## Équipe
 
-À compléter par le groupe : membres, répartition des tâches, planification.
+À compléter par le groupe : Nassreddine, Yacine, Yanis.
 
 ## Transparence
 
