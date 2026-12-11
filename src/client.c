@@ -1,9 +1,3 @@
-/* client.c - Client du chat supervise.
- * Usage : ./client <nom> [hote] [port]
- *
- * Au demarrage : echange Diffie-Hellman, verification de la signature RSA du serveur
- * (sinon on s'arrete : quelqu'un s'est peut-etre place au milieu), puis connexion
- * avec le HACHAGE du mot de passe (jamais le mot de passe lui-meme). */
 #include <errno.h>
 #include <poll.h>
 #include <stdio.h>
@@ -13,19 +7,16 @@
 #include <unistd.h>
 #include "net.h"
 
-static Conn conn;                 /* ma connexion au serveur */
-static RsaKey me;                 /* ma cle RSA (avec la partie privee) */
+static Conn conn;
+static RsaKey me;
 static char my_name[USER_LEN + 1];
 static int is_admin = 0;
-
-/* ---------- ce que le serveur peut nous envoyer sans qu'on l'ait demande ---------- */
 
 static int is_async(const char *line) {
     return strncmp(line, "MSG ", 4) == 0 || strncmp(line, "FILEDELIV ", 10) == 0
            || strncmp(line, "INFO ", 5) == 0;
 }
 
-/* Un fichier arrive : on le dechiffre avec NOTRE cle privee et on l'enregistre dans recus/ */
 static void receive_file(char *from, char *name, char *hex) {
     unsigned char data[FILE_MAX + 1];
     char clean[NAME_LEN + 1], path[256];
@@ -65,8 +56,6 @@ static void handle_async(char *line) {
     fflush(stdout);
 }
 
-/* Attend la reponse du serveur a notre commande. Si des messages arrivent entre-temps,
- * on les affiche et on continue d'attendre. */
 static int wait_reply(char *line, int cap) {
     for (;;) {
         if (conn_wait(&conn, line, cap) != 0) return -1;
@@ -75,7 +64,6 @@ static int wait_reply(char *line, int cap) {
     }
 }
 
-/* Envoie une commande et recupere la reponse. */
 static int request(const char *command, char *reply, int cap) {
     if (conn_send(&conn, command) != 0) return -1;
     return wait_reply(reply, cap);
@@ -85,8 +73,6 @@ static void show(const char *line) {
     print_clean(line);
     putchar('\n');
 }
-
-/* ---------- commandes de tous les utilisateurs ---------- */
 
 static void do_msg(char *args) {
     char reply[256], command[MSG_MAX + 64];
@@ -109,28 +95,25 @@ static void do_send(char *args) {
     fclose(f);
     if (size == 0 || size > FILE_MAX) { printf("le fichier doit faire entre 1 et %d octets\n", FILE_MAX); return; }
 
-    const char *base = strrchr(path, '/');             /* nom sans le dossier */
+    const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     int len = snprintf(command, sizeof command, "FILE %s %.*s ", to, NAME_LEN, base);
-    bytes_to_hex(data, size, command + len);           /* le contenu, en hexadecimal */
+    bytes_to_hex(data, size, command + len);
     if (request(command, reply, sizeof reply) == 0) show(reply);
 }
 
-/* ---------- commandes de l'administrateur ---------- */
-
-/* /log : lit tous les messages (chiffres pour l'admin) et les dechiffre avec ma cle privee */
 static void do_log(void) {
     char line[LINE_MAX_LEN];
     if (conn_send(&conn, "LOG") != 0) return;
     while (wait_reply(line, sizeof line) == 0 && strcmp(line, "END") != 0) {
         char *rest = line;
-        char *tag = take_word(&rest);                  /* "LOGLINE" */
+        char *tag = take_word(&rest);
         char *id = take_word(&rest);
         char *from = take_word(&rest);
         char *to = take_word(&rest);
-        char *when = take_word(&rest);                 /* l'heure : on ne l'affiche pas */
+        char *when = take_word(&rest);
         if (!tag || strcmp(tag, "LOGLINE") != 0 || !id || !from || !to || !when) {
-            if (tag) show(tag);                        /* par exemple une erreur */
+            if (tag) show(tag);
             return;
         }
         unsigned char text[MSG_MAX + 1];
@@ -146,13 +129,12 @@ static void do_log(void) {
     }
 }
 
-/* /files : liste des fichiers en attente */
 static void do_files(void) {
     char line[LINE_MAX_LEN];
     if (conn_send(&conn, "FILES") != 0) return;
     while (wait_reply(line, sizeof line) == 0 && strcmp(line, "END") != 0) {
         char *rest = line;
-        char *tag = take_word(&rest);                  /* "LIST" */
+        char *tag = take_word(&rest);
         char *id = take_word(&rest);
         char *from = take_word(&rest);
         char *to = take_word(&rest);
@@ -162,15 +144,13 @@ static void do_files(void) {
     }
 }
 
-/* Telecharge le fichier en attente n° id et le dechiffre avec ma cle privee.
- * Retourne sa taille, ou -1. Remplit from, to et name. */
 static long fetch_file(const char *id, unsigned char *data, int cap, char *from, char *to, char *name) {
     char line[LINE_MAX_LEN], command[64];
     snprintf(command, sizeof command, "GET %s", id);
     if (request(command, line, sizeof line) != 0) return -1;
 
     char *rest = line;
-    char *tag = take_word(&rest);                      /* "DATA" */
+    char *tag = take_word(&rest);
     char *f = take_word(&rest);
     char *t = take_word(&rest);
     char *n = take_word(&rest);
@@ -186,7 +166,6 @@ static long fetch_file(const char *id, unsigned char *data, int cap, char *from,
     return size;
 }
 
-/* /view <id> : lire un fichier en attente */
 static void do_view(char *id) {
     unsigned char data[FILE_MAX + 1];
     char from[64], to[64], name[128];
@@ -199,7 +178,6 @@ static void do_view(char *id) {
     printf("\n--- fin ---\n");
 }
 
-/* /ok <id> : valider. Je lis le fichier, puis je le rechiffre avec la cle publique du destinataire. */
 static void do_ok(char *id) {
     unsigned char data[FILE_MAX + 1];
     char from[64], to[64], name[128], command[100], line[256];
@@ -210,7 +188,7 @@ static void do_ok(char *id) {
     long size = fetch_file(id, data, FILE_MAX, from, to, name);
     if (size < 0) return;
 
-    snprintf(command, sizeof command, "KEY %s", to);   /* la cle publique du destinataire */
+    snprintf(command, sizeof command, "KEY %s", to);
     if (request(command, line, sizeof line) != 0) return;
     if (sscanf(line, "KEY %llu %llu", &n, &e) != 2) { show(line); return; }
 
@@ -219,7 +197,6 @@ static void do_ok(char *id) {
     if (request(out, line, sizeof line) == 0) show(line);
 }
 
-/* /no <id> : refuser */
 static void do_no(char *id) {
     char command[64], reply[256];
     if (!id) { puts("usage : /no <id>"); return; }
@@ -247,12 +224,11 @@ static void do_help(void) {
     }
 }
 
-/* Execute la commande tapee au clavier. Retourne 1 pour quitter. */
 static int run_command(char *input) {
     char *rest = input;
     char *cmd = take_word(&rest);
     while (*rest == ' ') rest++;
-    char *arg = *rest ? rest : NULL;                   /* tout ce qui suit la commande */
+    char *arg = *rest ? rest : NULL;
 
     if (strcmp(cmd, "/quit") == 0) return 1;
     if (strcmp(cmd, "/msg") == 0) do_msg(arg);
@@ -269,9 +245,6 @@ static int run_command(char *input) {
     return 0;
 }
 
-/* ---------- connexion ---------- */
-
-/* Diffie-Hellman + verification de la signature du serveur. 0 = ok. */
 static int connect_secure(const char *host, int port, const RsaKey *server) {
     char line[256];
     unsigned long long server_pub, signature;
@@ -279,16 +252,15 @@ static int connect_secure(const char *host, int port, const RsaKey *server) {
     if (fd < 0) { perror("connexion"); return -1; }
     conn_init(&conn, fd);
 
-    u64 secret = dh_random_secret();               /* mon secret, que je ne dis a personne */
-    u64 client_pub = dh_public(secret);            /* ma valeur publique */
+    u64 secret = dh_random_secret();
+    u64 client_pub = dh_public(secret);
     snprintf(line, sizeof line, "HELLO %llu", client_pub);
     if (conn_send(&conn, line) != 0 || conn_wait(&conn, line, sizeof line) != 0
         || sscanf(line, "HELLO %llu %llu", &server_pub, &signature) != 2 || !dh_public_ok(server_pub)) {
         fprintf(stderr, "erreur : reponse du serveur invalide\n");
         return -1;
     }
-    /* Le vrai serveur a signe nos deux valeurs avec sa cle privee. Je verifie avec sa cle
-     * publique (que j'avais deja) : un pirate ne peut pas fabriquer cette signature. */
+
     if (!rsa_verify(handshake_hash(client_pub, server_pub) % server->n, signature, server->n, server->e)) {
         fprintf(stderr, "ALERTE : signature du serveur invalide, connexion refusee (attaque possible)\n");
         return -1;
@@ -298,11 +270,10 @@ static int connect_secure(const char *host, int port, const RsaKey *server) {
     return 0;
 }
 
-/* Envoie le hachage du mot de passe. Retourne 0 si accepte. */
 static int do_login(void) {
     char password[128], line[256], command[160];
     if (read_password("Mot de passe : ", password, sizeof password) != 0) return -1;
-    /* Seul le HACHAGE quitte cet ordinateur, et il voyage dans le canal chiffre. */
+
     snprintf(command, sizeof command, "LOGIN %s %llx", my_name, password_hash(my_name, password));
     memset(password, 0, sizeof password);
     if (conn_send(&conn, command) != 0 || conn_wait(&conn, line, sizeof line) != 0) return -1;
@@ -340,10 +311,10 @@ int main(int argc, char **argv) {
     printf("Connecte en tant que %s%s. Tapez /help.\n", my_name, is_admin ? " (administrateur)" : "");
     fflush(stdout);
 
-    setvbuf(stdin, NULL, _IONBF, 0);       /* pas de tampon sur le clavier, pour que poll() soit juste */
+    setvbuf(stdin, NULL, _IONBF, 0);
     int quit = 0;
     while (!quit) {
-        /* Des lignes sont deja arrivees du serveur : on les affiche d'abord. */
+
         int r = conn_get(&conn, line, sizeof line);
         if (r < 0) break;
         if (r == 1) {
@@ -351,7 +322,6 @@ int main(int argc, char **argv) {
             continue;
         }
 
-        /* Sinon on attend : soit une frappe au clavier, soit un message du serveur. */
         struct pollfd watch[2] = { { 0, POLLIN, 0 }, { conn.fd, POLLIN, 0 } };
         if (poll(watch, 2, -1) < 0) {
             if (errno == EINTR) continue;
@@ -362,7 +332,7 @@ int main(int argc, char **argv) {
             break;
         }
         if (watch[0].revents != 0) {
-            if (!fgets(input, sizeof input, stdin)) break;          /* fin de l'entree */
+            if (!fgets(input, sizeof input, stdin)) break;
             input[strcspn(input, "\r\n")] = '\0';
             if (input[0] == '\0') continue;
             if (input[0] == '/') quit = run_command(input);

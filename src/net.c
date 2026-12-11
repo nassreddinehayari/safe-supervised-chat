@@ -1,4 +1,3 @@
-/* net.c - Reseau et petits outils (voir net.h). */
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -10,8 +9,6 @@
 #include <termios.h>
 #include <unistd.h>
 #include "net.h"
-
-/* ---------- sockets ---------- */
 
 int net_listen(int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -47,15 +44,11 @@ int net_connect(const char *host, int port) {
     return fd;
 }
 
-/* ---------- connexion et canal chiffre ---------- */
-
 void conn_init(Conn *c, int fd) {
     memset(c, 0, sizeof *c);
     c->fd = fd;
 }
 
-/* Le client et le serveur utilisent deux flux differents (un par sens) :
- * un pirate ne peut pas rejouer un message du client comme s'il venait du serveur. */
 void conn_secure(Conn *c, u64 secret, int is_client) {
     u64 client_to_server = secret ^ 0xC2C2C2C2C2C2C2C2ULL;
     u64 server_to_client = secret ^ 0x5252525252525252ULL;
@@ -69,8 +62,6 @@ void conn_secure(Conn *c, u64 secret, int is_client) {
     c->secure = 1;
 }
 
-/* Envoie une ligne. Si le canal est chiffre : chaque octet est melange (XOR)
- * avec le flux, puis ecrit en hexadecimal. */
 int conn_send(Conn *c, const char *line) {
     static char text[2 * LINE_MAX_LEN + 16];
     size_t n = strlen(line);
@@ -94,16 +85,14 @@ int conn_send(Conn *c, const char *line) {
     return 0;
 }
 
-/* Lit ce qui est arrive sur le reseau et le range dans buf. */
 int conn_fill(Conn *c) {
-    if (c->len >= (int)sizeof c->buf) return -1;          /* ligne trop longue */
+    if (c->len >= (int)sizeof c->buf) return -1;
     ssize_t got = recv(c->fd, c->buf + c->len, sizeof c->buf - (size_t)c->len, 0);
-    if (got <= 0) return -1;                              /* l'autre a ferme */
+    if (got <= 0) return -1;
     c->len += (int)got;
     return 0;
 }
 
-/* Si buf contient une ligne complete, la retire de buf, la dechiffre et la copie dans out. */
 int conn_get(Conn *c, char *out, int cap) {
     char *end = memchr(c->buf, '\n', (size_t)c->len);
     if (!end) return 0;
@@ -121,12 +110,11 @@ int conn_get(Conn *c, char *out, int cap) {
             ok = 1;
         }
     }
-    memmove(c->buf, end + 1, (size_t)(c->len - n - 1));    /* on enleve la ligne du tampon */
+    memmove(c->buf, end + 1, (size_t)(c->len - n - 1));
     c->len -= n + 1;
     return ok ? 1 : -1;
 }
 
-/* Attend (en bloquant) qu'une ligne arrive. */
 int conn_wait(Conn *c, char *out, int cap) {
     for (;;) {
         int r = conn_get(c, out, cap);
@@ -136,10 +124,6 @@ int conn_wait(Conn *c, char *out, int cap) {
     }
 }
 
-/* ---------- petits outils ---------- */
-
-/* Prend le premier mot de *s (le termine par '\0') et avance *s apres lui.
- * Ce qui reste dans *s est le reste de la phrase. NULL s'il n'y a plus de mot. */
 char *take_word(char **s) {
     char *start = *s;
     while (*start == ' ') start++;
@@ -161,7 +145,6 @@ int name_valid(const char *s) {
     return 1;
 }
 
-/* Garde le nom de fichier sans dossier, remplace les caracteres bizarres par '_'. */
 int filename_clean(const char *in, char *out, int cap) {
     const char *base = in;
     for (const char *p = in; *p; p++)
@@ -174,7 +157,7 @@ int filename_clean(const char *in, char *out, int cap) {
         out[n++] = ok ? c : '_';
     }
     int start = 0;
-    while (start < n && out[start] == '.') start++;        /* pas de ".." ni de fichier cache */
+    while (start < n && out[start] == '.') start++;
     if (start > 0) memmove(out, out + start, (size_t)(n - start));
     n -= start;
     if (n == 0) return -1;
@@ -189,7 +172,6 @@ void print_clean(const char *s) {
     }
 }
 
-/* Lit un mot de passe sans l'afficher. La variable SSC_PASSWORD sert aux tests automatiques. */
 int read_password(const char *prompt, char *buf, int cap) {
     const char *env = getenv("SSC_PASSWORD");
     if (env) {
@@ -206,7 +188,7 @@ int read_password(const char *prompt, char *buf, int cap) {
         fflush(tty);
         if (tcgetattr(fileno(tty), &old) == 0) {
             quiet = old;
-            quiet.c_lflag &= (tcflag_t)~ECHO;               /* rien ne s'affiche */
+            quiet.c_lflag &= (tcflag_t)~ECHO;
             tcsetattr(fileno(tty), TCSAFLUSH, &quiet);
             muted = 1;
         }
@@ -238,7 +220,7 @@ int key_load(const char *path, RsaKey *k) {
 }
 
 int key_save(const char *path, const RsaKey *k, int with_private) {
-    /* la cle privee est creee en mode 0600 : lisible par son proprietaire seulement */
+
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, with_private ? 0600 : 0644);
     if (fd < 0) return -1;
     FILE *f = fdopen(fd, "w");

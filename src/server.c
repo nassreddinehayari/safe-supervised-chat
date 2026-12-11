@@ -1,16 +1,3 @@
-/* server.c - Serveur du chat supervise.
- *
- * Le serveur est UN SEUL programme qui surveille tous les clients avec poll() :
- * quand quelqu'un envoie quelque chose, il le traite, puis retourne surveiller.
- * (Pas de threads, donc pas de verrou a gerer.)
- *
- * Chaque client passe par 3 etats :
- *   0 = vient de se connecter : on attend son "HELLO" (echange Diffie-Hellman)
- *   1 = canal chiffre : on attend son "LOGIN" (nom + hachage du mot de passe)
- *   2 = connecte : on traite ses commandes
- *
- * Usage : ./server [port]                       lance le serveur
- *         ./server adduser <nom> [admin]        ajoute un utilisateur */
 #include <poll.h>
 #include <signal.h>
 #include <stdio.h>
@@ -25,14 +12,14 @@
 #define MAX_CLIENTS 20
 #define USERS_FILE "data/users.txt"
 #define LOG_FILE "data/log.txt"
-#define FILES_FILE "data/files.txt"      /* fichiers en attente de validation */
+#define FILES_FILE "data/files.txt"
 
 typedef struct {
-    int fd;                      /* -1 = case libre */
-    int state;                   /* 0, 1 ou 2 (voir plus haut) */
-    int tries;                   /* essais de mot de passe rates */
-    int admin;                   /* 1 si c'est l'administrateur */
-    time_t since;                /* heure de connexion */
+    int fd;
+    int state;
+    int tries;
+    int admin;
+    time_t since;
     char name[USER_LEN + 1];
     Conn conn;
 } Client;
@@ -40,17 +27,14 @@ typedef struct {
 typedef struct {
     char name[USER_LEN + 1];
     int admin;
-    u64 hash;                    /* hachage du mot de passe */
-    u64 n, e;                    /* cle publique RSA */
+    u64 hash;
+    u64 n, e;
 } User;
 
 static Client clients[MAX_CLIENTS];
-static RsaKey server_key;        /* cle RSA du serveur (pour signer) */
-static u64 admin_n, admin_e;     /* cle publique de l'administrateur */
+static RsaKey server_key;
+static u64 admin_n, admin_e;
 static volatile sig_atomic_t stop = 0;
-
-/* ---------- utilisateurs : fichier data/users.txt ---------- */
-/* une ligne par utilisateur :  nom  role  hachage  n  e  */
 
 static int user_find(const char *name, User *u) {
     FILE *f = fopen(USERS_FILE, "r");
@@ -114,7 +98,7 @@ static int adduser(int argc, char **argv) {
     }
     FILE *f = fopen(USERS_FILE, "a");
     if (!f) { perror(USERS_FILE); return 1; }
-    /* on ne garde que le HACHAGE du mot de passe, jamais le mot de passe */
+
     fprintf(f, "%s %s %llx %llu %llu\n", name, argc == 4 ? "admin" : "user",
             password_hash(name, password), pub.n, pub.e);
     fclose(f);
@@ -122,13 +106,11 @@ static int adduser(int argc, char **argv) {
     return 0;
 }
 
-/* ---------- petites fonctions utiles ---------- */
-
 static void send_to(Client *c, const char *line) {
     conn_send(&c->conn, line);
 }
 
-static void drop(Client *c) {            /* deconnecte un client */
+static void drop(Client *c) {
     if (c->state == 2) fprintf(stderr, "[serveur] %s deconnecte\n", c->name);
     close(c->conn.fd);
     c->fd = -1;
@@ -141,7 +123,6 @@ static Client *find_online(const char *name) {
     return NULL;
 }
 
-/* Numero unique pour chaque message ou fichier, garde dans data/counter. */
 static unsigned long next_id(void) {
     unsigned long id = 0;
     FILE *f = fopen("data/counter", "r");
@@ -158,10 +139,6 @@ static unsigned long next_id(void) {
     return id;
 }
 
-/* ---------- fichiers en attente : data/files.txt ---------- */
-/* une ligne par fichier :  id  expediteur  destinataire  nom  contenu_chiffre_pour_l_admin  */
-
-/* Cherche la ligne du fichier n° id. La copie dans line. 1 = trouve. */
 static int pending_find(unsigned long id, char *line, int cap) {
     FILE *f = fopen(FILES_FILE, "r");
     int found = 0;
@@ -174,7 +151,6 @@ static int pending_find(unsigned long id, char *line, int cap) {
     return found;
 }
 
-/* Retire la ligne du fichier n° id (on recopie toutes les autres dans un nouveau fichier). */
 static void pending_remove(unsigned long id) {
     FILE *in = fopen(FILES_FILE, "r");
     FILE *out = fopen("data/files.tmp", "w");
@@ -188,9 +164,6 @@ static void pending_remove(unsigned long id) {
     rename("data/files.tmp", FILES_FILE);
 }
 
-/* ---------- commandes des utilisateurs ---------- */
-
-/* MSG <destinataire> <texte> */
 static void cmd_msg(Client *c, char *rest) {
     User u;
     char *to = take_word(&rest);
@@ -202,8 +175,6 @@ static void cmd_msg(Client *c, char *rest) {
     int len = (int)strlen(rest);
     if (len > MSG_MAX) { send_to(c, "ERR message trop long"); return; }
 
-    /* Copie pour l'administrateur : chiffree avec SA cle publique RSA.
-     * Le texte en clair n'est jamais ecrit sur le disque. */
     rsa_encrypt_text((unsigned char *)rest, (size_t)len, admin_n, admin_e, encrypted);
     FILE *f = fopen(LOG_FILE, "a");
     if (f) {
@@ -221,7 +192,6 @@ static void cmd_msg(Client *c, char *rest) {
     }
 }
 
-/* FILE <destinataire> <nom> <contenu en hexadecimal> */
 static void cmd_file(Client *c, char *rest) {
     User u;
     unsigned char data[FILE_MAX];
@@ -237,7 +207,6 @@ static void cmd_file(Client *c, char *rest) {
     long size = hex_to_bytes(hex, data, sizeof data);
     if (size <= 0) { send_to(c, "ERR fichier vide, invalide ou trop gros (1000 octets maximum)"); return; }
 
-    /* Le fichier est chiffre pour l'admin et mis en attente : personne d'autre ne peut le lire. */
     rsa_encrypt_text(data, (size_t)size, admin_n, admin_e, encrypted);
     unsigned long id = next_id();
     FILE *f = fopen(FILES_FILE, "a");
@@ -252,7 +221,6 @@ static void cmd_file(Client *c, char *rest) {
     send_to(c, reply);
 }
 
-/* KEY <utilisateur> : donne sa cle publique RSA */
 static void cmd_key(Client *c, char *rest) {
     User u;
     char out[96];
@@ -272,9 +240,6 @@ static void cmd_who(Client *c) {
     send_to(c, out);
 }
 
-/* ---------- commandes de l'administrateur ---------- */
-
-/* LOG : envoie tous les messages (toujours chiffres pour l'admin) */
 static void cmd_log(Client *c) {
     char line[LINE_MAX_LEN], out[LINE_MAX_LEN + 16];
     FILE *f = fopen(LOG_FILE, "r");
@@ -287,7 +252,6 @@ static void cmd_log(Client *c) {
     send_to(c, "END");
 }
 
-/* FILES : liste des fichiers en attente */
 static void cmd_files(Client *c) {
     char line[LINE_MAX_LEN], out[300];
     FILE *f = fopen(FILES_FILE, "r");
@@ -303,18 +267,16 @@ static void cmd_files(Client *c) {
     send_to(c, "END");
 }
 
-/* GET <id> : envoie le fichier en attente (chiffre pour l'admin) */
 static void cmd_get(Client *c, char *rest) {
     char line[LINE_MAX_LEN], out[LINE_MAX_LEN + 16];
     char *idstr = take_word(&rest);
     unsigned long id = idstr ? strtoul(idstr, NULL, 10) : 0;
     if (id == 0 || !pending_find(id, line, sizeof line)) { send_to(c, "ERR fichier introuvable"); return; }
-    char *after_id = strchr(line, ' ');          /* on enleve le numero au debut */
+    char *after_id = strchr(line, ' ');
     snprintf(out, sizeof out, "DATA %s", after_id ? after_id + 1 : "");
     send_to(c, out);
 }
 
-/* VALID <id> <contenu> : l'admin a lu le fichier et le renvoie rechiffre avec la cle publique du destinataire */
 static void cmd_valid(Client *c, char *rest) {
     char line[LINE_MAX_LEN], out[LINE_MAX_LEN + 200];
     char from[64], to[64], name[128];
@@ -337,7 +299,6 @@ static void cmd_valid(Client *c, char *rest) {
     send_to(c, "OK fichier valide et envoye");
 }
 
-/* REJECT <id> : refuse le fichier */
 static void cmd_reject(Client *c, char *rest) {
     char line[LINE_MAX_LEN], info[256];
     char from[64], to[64], name[128];
@@ -358,26 +319,21 @@ static void cmd_reject(Client *c, char *rest) {
     send_to(c, "OK fichier refuse");
 }
 
-/* ---------- traitement d'une ligne recue, selon l'etat du client ---------- */
-
-/* Etat 0 : "HELLO <A>" -> Diffie-Hellman signe */
 static void step_hello(Client *c, char *line) {
     unsigned long long client_pub;
     char reply[100];
     if (sscanf(line, "HELLO %llu", &client_pub) != 1 || !dh_public_ok(client_pub)) { drop(c); return; }
 
-    u64 secret = dh_random_secret();            /* mon secret, que je ne dis a personne */
-    u64 server_pub = dh_public(secret);         /* ma valeur publique */
-    /* Je signe les deux valeurs avec ma cle privee RSA. Un pirate au milieu ne peut pas
-     * fabriquer cette signature, et le client la verifie avec ma cle publique. */
+    u64 secret = dh_random_secret();
+    u64 server_pub = dh_public(secret);
+
     u64 signature = rsa_sign(handshake_hash(client_pub, server_pub) % server_key.n, &server_key);
     snprintf(reply, sizeof reply, "HELLO %llu %llu", server_pub, signature);
-    send_to(c, reply);                          /* cette reponse part encore en clair... */
-    conn_secure(&c->conn, dh_shared(client_pub, secret), 0);   /* ...puis tout est chiffre */
+    send_to(c, reply);
+    conn_secure(&c->conn, dh_shared(client_pub, secret), 0);
     c->state = 1;
 }
 
-/* Etat 1 : "LOGIN <nom> <hachage>" */
 static void step_login(Client *c, char *line) {
     char name[64], hash[64];
     User u;
@@ -392,10 +348,9 @@ static void step_login(Client *c, char *line) {
         return;
     }
     send_to(c, "ERR identifiants invalides");
-    if (++c->tries >= 3) drop(c);               /* 3 essais maximum */
+    if (++c->tries >= 3) drop(c);
 }
 
-/* Etat 2 : une commande */
 static void step_command(Client *c, char *line) {
     char *rest = line;
     char *cmd = take_word(&rest);
@@ -425,8 +380,6 @@ static void handle_line(Client *c, char *line) {
     else step_command(c, line);
 }
 
-/* ---------- programme principal ---------- */
-
 static void on_stop(int sig) { (void)sig; stop = 1; }
 
 int main(int argc, char **argv) {
@@ -451,8 +404,8 @@ int main(int argc, char **argv) {
     admin_e = admin.e;
     mkdir("data", 0700);
 
-    signal(SIGPIPE, SIG_IGN);       /* un client parti ne doit pas tuer le serveur */
-    signal(SIGINT, on_stop);        /* Ctrl+C : on s'arrete proprement */
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGINT, on_stop);
     signal(SIGTERM, on_stop);
 
     int listener = net_listen(port);
@@ -461,9 +414,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[serveur] en ecoute sur le port %d (admin : %s)\n", port, admin.name);
 
     while (!stop) {
-        /* 1. On prepare la liste de ce qu'on surveille : le port d'ecoute + chaque client. */
+
         struct pollfd watch[MAX_CLIENTS + 1];
-        int owner[MAX_CLIENTS + 1];         /* numero du client pour chaque case de watch */
+        int owner[MAX_CLIENTS + 1];
         int count = 0;
         watch[count].fd = listener;
         watch[count].events = POLLIN;
@@ -475,20 +428,18 @@ int main(int argc, char **argv) {
             owner[count++] = i;
         }
 
-        /* 2. On attend qu'il se passe quelque chose (au plus une demi-seconde). */
         if (poll(watch, (nfds_t)count, 500) < 0) continue;
 
-        /* 3. On traite ce qui s'est passe. */
         for (int k = 0; k < count; k++) {
             if (watch[k].revents == 0) continue;
 
-            if (owner[k] < 0) {                         /* quelqu'un se connecte */
+            if (owner[k] < 0) {
                 int fd = accept(listener, NULL, NULL);
                 int slot = -1;
                 for (int i = 0; i < MAX_CLIENTS && slot < 0; i++)
                     if (clients[i].fd < 0) slot = i;
                 if (fd < 0) continue;
-                if (slot < 0) { close(fd); continue; }  /* serveur plein */
+                if (slot < 0) { close(fd); continue; }
                 memset(&clients[slot], 0, sizeof clients[slot]);
                 conn_init(&clients[slot].conn, fd);
                 clients[slot].fd = fd;
@@ -496,7 +447,7 @@ int main(int argc, char **argv) {
                 continue;
             }
 
-            Client *c = &clients[owner[k]];             /* un client a envoye quelque chose */
+            Client *c = &clients[owner[k]];
             if (conn_fill(&c->conn) < 0) { drop(c); continue; }
             char line[LINE_MAX_LEN];
             int r;
@@ -506,7 +457,6 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* 4. On deconnecte ceux qui n'ont pas fini de se connecter au bout de 10 secondes. */
         for (int i = 0; i < MAX_CLIENTS; i++)
             if (clients[i].fd >= 0 && clients[i].state < 2 && time(NULL) - clients[i].since > 10)
                 drop(&clients[i]);

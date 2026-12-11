@@ -1,5 +1,3 @@
-/* keygen.c - Cree une paire de cles RSA : keys/<nom>.key (privee) et keys/<nom>.pub (publique).
- * Usage : ./keygen <nom>      (utiliser "server" pour la cle du serveur) */
 #include <stdio.h>
 #include <sys/stat.h>
 #include "net.h"

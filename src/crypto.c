@@ -3,14 +3,13 @@
 #include <string.h>
 #include "crypto.h"
 
-/* Entier de 128 bits (extension de gcc) : sert uniquement a multiplier sans depasser. */
 __extension__ typedef unsigned __int128 u128;
 
 u64 mulmod(u64 a, u64 b, u64 m) {
     return (u64)((u128)a * b % m);
 }
 
-u64 powmod(u64 base, u64 exp, u64 m) {      /* exponentiation rapide */
+u64 powmod(u64 base, u64 exp, u64 m) {
     u64 result = 1 % m;
     base %= m;
     while (exp > 0) {
@@ -32,23 +31,20 @@ u64 rand64(void) {
     return v;
 }
 
-/* ---------- RSA ---------- */
-
-static int is_prime(u64 n) {                /* division par tous les entiers (n < 2^32) */
+static int is_prime(u64 n) {
     if (n < 2) return 0;
     for (u64 i = 2; i * i <= n; i++)
         if (n % i == 0) return 0;
     return 1;
 }
 
-static u64 random_prime(void) {             /* premier entre 2^30 et 2^31 */
+static u64 random_prime(void) {
     u64 c = (rand64() % (1ULL << 30)) + (1ULL << 30);
     c |= 1;
     while (!is_prime(c)) c += 2;
     return c;
 }
 
-/* Inverse de a modulo m (algorithme d'Euclide etendu). -1 s'il n'existe pas. */
 static long long mod_inverse(long long a, long long m) {
     long long old_r = a, r = m, old_s = 1, s = 0;
     while (r != 0) {
@@ -86,7 +82,7 @@ int rsa_verify(u64 value, u64 sig, u64 n, u64 e) {
 
 void rsa_encrypt_text(const unsigned char *data, size_t len, u64 n, u64 e, char *out) {
     for (size_t i = 0; i < len; i++) {
-        /* on ajoute 24 bits aleatoires devant l'octet : deux 'a' ne donnent pas le meme chiffre */
+
         u64 m = ((rand64() & 0xFFFFFFULL) << 8) | data[i];
         sprintf(out + 16 * i, "%016llx", powmod(m, e, n));
     }
@@ -104,22 +100,18 @@ long rsa_decrypt_text(const char *hex, u64 n, u64 d, unsigned char *out, size_t 
         u64 c = strtoull(block, &end, 16);
         if (*end != '\0') return -1;
         u64 m = powmod(c, d, n);
-        if (m >> 32) return -1;                    /* mauvaise cle : resultat incoherent */
+        if (m >> 32) return -1;
         out[i] = (unsigned char)(m & 0xFF);
     }
     return (long)(len / 16);
 }
-
-/* ---------- Diffie-Hellman ---------- */
 
 u64 dh_random_secret(void) { return rand64() % (DH_P - 3) + 2; }
 u64 dh_public(u64 secret) { return powmod(DH_G, secret, DH_P); }
 u64 dh_shared(u64 peer_public, u64 secret) { return powmod(peer_public, secret, DH_P); }
 int dh_public_ok(u64 pub) { return pub >= 2 && pub <= DH_P - 2; }
 
-/* ---------- hachage ---------- */
-
-u64 hash64(const char *s) {                 /* FNV-1a */
+u64 hash64(const char *s) {
     u64 h = 1469598103934665603ULL;
     for (; *s; s++) {
         h ^= (unsigned char)*s;
@@ -131,20 +123,18 @@ u64 hash64(const char *s) {                 /* FNV-1a */
 u64 password_hash(const char *user, const char *password) {
     char buf[512];
     u64 h = 0;
-    for (int i = 0; i < 2000; i++) {           /* on repete : ralentit les essais d'un pirate */
+    for (int i = 0; i < 2000; i++) {
         snprintf(buf, sizeof buf, "%llx:%s:%s", h, user, password);
         h = hash64(buf);
     }
     return h;
 }
 
-/* ---------- flux chiffrant ---------- */
-
 void stream_init(Stream *s, u64 seed) {
     s->state = seed ? seed : 88172645463325252ULL;
 }
 
-unsigned char stream_byte(Stream *s) {      /* xorshift64* */
+unsigned char stream_byte(Stream *s) {
     u64 x = s->state;
     x ^= x >> 12;
     x ^= x << 25;
@@ -152,8 +142,6 @@ unsigned char stream_byte(Stream *s) {      /* xorshift64* */
     s->state = x;
     return (unsigned char)((x * 2685821657736338717ULL) >> 56);
 }
-
-/* ---------- hexadecimal ---------- */
 
 void bytes_to_hex(const unsigned char *in, size_t n, char *out) {
     static const char digits[] = "0123456789abcdef";
